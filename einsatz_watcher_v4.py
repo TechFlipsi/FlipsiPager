@@ -114,7 +114,7 @@ MAX_USERS = _FW_CFG["max_users"]
 # prüft zyklisch das neuste FlipsiPager-Release und installiert es selbst
 # (systemd Restart=always bzw. Docker restart: unless-stopped holen den
 # Prozess nach dem Beenden mit der neuen Version zurück).
-BOT_VERSION = "1.4.1"
+BOT_VERSION = "1.4.2"
 UPDATE_REPO = "TechFlipsi/FlipsiPager"
 AUTO_UPDATE = str(_FW_CFG.get("update_auto", "1")).strip() == "1"
 UPDATE_HOURS = int(_FW_CFG.get("update_stunden", 12))
@@ -3785,8 +3785,10 @@ def lade_einsaetze_alle(oe_liste=None):
 # Kein laumat-Bezirk für die Heimat (z. B. Linz-Stadt): keine Suche möglich.
 
 BERICHTE_FILE = os.path.join(STATE_DIR, "berichte_state.json")
-BERICHTE_PRUEF_MIN = 15        # Poll-Rhythmus der Wache (Minuten)
+BERICHTE_PRUEF_MIN = 5         # Poll-Rhythmus der Wache (Minuten) — 02.12.: 15->5, Bericht schnellstmoeglich nach Online-Gang
 BERICHTE_FENSTER_TAGE = 6      # Suchfenster nach Alarm (Vorgabe 4–7 Tage — Konstante frei einstellbar)
+# Grenzort-Zusatzkandidaten (02.12.): Artikel ohne Titel-Match je URL maximal 1x laden je Bot-Prozess
+_BERICHTE_B_GEPRUEFT = set()
 BERICHTE_UHR_TOLERANZ_MIN = 30 # erlaubte Abweichung Laumat-Uhrzeit vs. Einsatz-Uhrzeit
 
 LAUMAT_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -3901,7 +3903,9 @@ def _laumat_ereignis(url, ort_lower):
             datum = "%02d.%02d.%s" % (int(mo.group(1)), LAUMAT_MONATE.get(mo.group(2).lower(), 0), jahr)
             if datum.endswith(".0"):
                 datum = None
-    return {"datum": datum, "uhr": uhr, "ort_im_text": ort_lower in body.lower()}
+    body_lower = body.lower()
+    return {"datum": datum, "uhr": uhr, "ort_im_text": ort_lower in body_lower,
+            "ff_im_text": ("feuerwehr " + ort_lower) in body_lower}
 
 
 def _datum_gleich(a, b):
@@ -3961,7 +3965,7 @@ def _berichte_anmelden(e, chat_id):
 
 def check_medienberichte(users):
     """Medienbericht-Wache: sucht bei laumat.at den Bericht zu beobachteten Einsätzen
-    und sendet den Link, sobald er veröffentlicht ist (15-Minuten-Takt)."""
+    und sendet den Link, sobald er veröffentlicht ist (5-Minuten-Takt)."""
     jetzt = time.time()
     zustand = _berichte_load()
     if jetzt - zustand.get("last_check", 0) < BERICHTE_PRUEF_MIN * 60:
@@ -4015,6 +4019,33 @@ def check_medienberichte(users):
                     treffer = mk
                     break
                 if treffer:
+                    break
+            # Grenzort-Faelle (02.12.2026): laumat titelt nach dem EREIGNIS-Ort (z. B.
+            # Pennewang), obwohl die eigene FF ausrueckte — der Einsatz-Ort steht dann
+            # NICHT im Marker-Titel. Zusatzkandidat NUR mit haerterer Barriere:
+            # 'Feuerwehr <Einsatz-Ort>' namentlich im Artikeltext; alle weiteren Gates
+            # (Ort im Text, Datum hart == Einsatztag, Uhrzeit-Toleranz) laufen identisch.
+            # Fehlalarm-Schutz: jeder Artikel nur 1x je Bot-Prozess laden (Cache-Set).
+            if treffer is None:
+                for mk in marker:
+                    if ort_lower in mk["titel"].lower() or mk["url"] in _BERICHTE_B_GEPRUEFT:
+                        continue
+                    if not _datum_gleich(mk["datum"], eintrag.get("datum")):
+                        continue
+                    artikel = _laumat_ereignis(mk["url"], ort_lower)
+                    _BERICHTE_B_GEPRUEFT.add(mk["url"])
+                    if not artikel or not artikel.get("ff_im_text"):
+                        continue
+                    if not artikel.get("ort_im_text"):
+                        continue
+                    hart = artikel.get("datum") or mk["datum"]
+                    if not hart or not _datum_gleich(hart, eintrag.get("datum")):
+                        continue
+                    if artikel.get("uhr"):
+                        abw = _uhr_abweichung(artikel["uhr"], eintrag.get("uhr"))
+                        if abw is None or abw > BERICHTE_UHR_TOLERANZ_MIN:
+                            continue
+                    treffer = mk
                     break
         elif (eintrag.get("bezirk") or "").startswith("BAZ "):
             # NÖ-Einsatz: feuerwehren.at-Berichte (national) statt laumat
@@ -4235,7 +4266,9 @@ def _fwat_ereignis(url, ort_lower):
             datum = "%02d.%02d.%s" % (int(mo.group(1)), LAUMAT_MONATE.get(mo.group(2).lower(), 0), jahr)
             if datum.endswith(".0"):
                 datum = None
-    return {"datum": datum, "uhr": uhr, "ort_im_text": ort_lower in body.lower()}
+    body_lower = body.lower()
+    return {"datum": datum, "uhr": uhr, "ort_im_text": ort_lower in body_lower,
+            "ff_im_text": ("feuerwehr " + ort_lower) in body_lower}
 
 
 def _berichte_noe_treffer(eintrag):
