@@ -3787,8 +3787,10 @@ def lade_einsaetze_alle(oe_liste=None):
 BERICHTE_FILE = os.path.join(STATE_DIR, "berichte_state.json")
 BERICHTE_PRUEF_MIN = 5         # Poll-Rhythmus der Wache (Minuten) — 02.12.: 15->5, Bericht schnellstmoeglich nach Online-Gang
 BERICHTE_FENSTER_TAGE = 6      # Suchfenster nach Alarm (Vorgabe 4–7 Tage — Konstante frei einstellbar)
-# Grenzort-Zusatzkandidaten (02.12.): Artikel ohne Titel-Match je URL maximal 1x laden je Bot-Prozess
-_BERICHTE_B_GEPRUEFT = set()
+# Grenzort-Zusatzkandidaten (02.12.): Artikel ohne Titel-Match je (URL, Ort) maximal
+# 1x laden je Bot-Prozess — Ergebnis-Cache statt Sperre, damit MEHRERE Chats desselben
+# Einsatzes den Treffer alle kriegen (Multi-Chat-Nachsendung).
+_BERICHTE_B_CACHE = {}
 BERICHTE_UHR_TOLERANZ_MIN = 30 # erlaubte Abweichung Laumat-Uhrzeit vs. Einsatz-Uhrzeit
 
 LAUMAT_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -4025,15 +4027,20 @@ def check_medienberichte(users):
             # NICHT im Marker-Titel. Zusatzkandidat NUR mit haerterer Barriere:
             # 'Feuerwehr <Einsatz-Ort>' namentlich im Artikeltext; alle weiteren Gates
             # (Ort im Text, Datum hart == Einsatztag, Uhrzeit-Toleranz) laufen identisch.
-            # Fehlalarm-Schutz: jeder Artikel nur 1x je Bot-Prozess laden (Cache-Set).
+            # Fehlalarm-/Last-Schutz: jeder Artikel je (URL, Ort) nur 1x je Bot-Prozess
+            # laden; gecachtes Ergebnis wird von allen Chats desselben Einsatzes genutzt.
             if treffer is None:
                 for mk in marker:
-                    if ort_lower in mk["titel"].lower() or mk["url"] in _BERICHTE_B_GEPRUEFT:
+                    if ort_lower in mk["titel"].lower():
                         continue
                     if not _datum_gleich(mk["datum"], eintrag.get("datum")):
                         continue
-                    artikel = _laumat_ereignis(mk["url"], ort_lower)
-                    _BERICHTE_B_GEPRUEFT.add(mk["url"])
+                    ckey = (mk["url"], ort_lower)
+                    if ckey in _BERICHTE_B_CACHE:
+                        artikel = _BERICHTE_B_CACHE[ckey]
+                    else:
+                        artikel = _laumat_ereignis(mk["url"], ort_lower)
+                        _BERICHTE_B_CACHE[ckey] = artikel
                     if not artikel or not artikel.get("ff_im_text"):
                         continue
                     if not artikel.get("ort_im_text"):
